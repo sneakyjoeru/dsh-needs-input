@@ -154,6 +154,12 @@ window.__ModuleLoader__.load({
     // green dot (the shipped schedule plugin's clock mark shows instead); the dots come back once the
     // task is no longer active, so the run that fulfils it still lights the chat up.
     const scheduled = { ids: new Set() };
+    // Expecting chats (owner request 2026-12-12): a chat whose turn ended while one of its OWN
+    // background jobs is still live is not finished — it is expecting that job's result. Such chats
+    // get no green finished dot (like scheduled ones) and a clock mark of their own, because the
+    // shipped schedule clock only covers scheduled tasks. Rosters come from the client `jobs`
+    // service: one reference-counted job/list watch per session, reaped with the session.
+    const jobs = { service: null, watched: new Map() };
     const uiSessionRef = { current: null }; // DSH's uiSession service (owner of the native "Completed" dot)
 
     /** Session ids that own at least one active scheduled task, from the host task catalog. */
@@ -177,6 +183,21 @@ window.__ModuleLoader__.load({
         scheduled.ids = next;
         return !same;
       } catch { return false; }
+    }
+
+    /** Per-session live-job counts from a jobs-roster snapshot: jobs the session OWNS that are
+     *  still running or stopping. Terminal jobs (completed/killed/failed), other sessions' jobs,
+     *  and the unowned ones every roster carries never make a chat expect. Pure for verify.mjs. */
+    function liveJobSessions(rows) {
+      const counts = new Map();
+      for (const [sessionId, list] of Object.entries(rows || {})) {
+        let live = 0;
+        for (const job of Array.isArray(list) ? list : []) {
+          if (job && (job.status === "running" || job.status === "stopping") && job.owner === sessionId) live++;
+        }
+        if (live > 0) counts.set(sessionId, live);
+      }
+      return counts;
     }
 
     // ERROR (red) has NO read watermark on purpose: an error keeps its dot until the chat is proceeded
@@ -291,6 +312,18 @@ window.__ModuleLoader__.load({
       node.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;width:14px;height:20px;font-size:9px;line-height:1;color:" + color;
       return node;
     }
+    /** The expecting-chat clock: the schedule mark's own glyph and sizing, for chats a background
+     *  job still owes something (the shipped schedule clock only covers scheduled tasks). */
+    function clockMark(label) {
+      const node = document.createElement("span");
+      node.className = "dsh-needs-input-session-clock";
+      node.title = label;
+      node.setAttribute("role", "img");
+      node.setAttribute("aria-label", label);
+      node.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:20px;color:var(--dsw-alias-label-tertiary)";
+      node.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke-width="1.5" width="14" height="14" aria-hidden="true"><path d="M8 14C11.3137 14 14 11.3137 14 8C14 4.68629 11.3137 2 8 2C4.68629 2 2 4.68629 2 8C2 11.3137 4.68629 14 8 14Z" stroke="currentColor"></path><path d="M8 4.31V8.46L11 10.08" stroke="currentColor"></path></svg>';
+      return node;
+    }
     function Indicators({ useSessions, useWorkspaces, useSessionStatus }) {
       const sessions = useSessions((s) => s);
       const workspaces = useWorkspaces((s) => s);
@@ -309,6 +342,11 @@ window.__ModuleLoader__.load({
           read = combineMarks(read, server.acks);
           const stateOf = (id) => sessions.projectionsBySession?.[id]?.values?.needsInput;
           const main = Object.values(sessions.byId || {}).find((s) => (s.retainedBy?.mainView ?? 0) > 0)?.id;
+          // Chats expecting a live background job of their own (owner request 2026-12-12), and the
+          // union with scheduled chats: both are "not finished yet" for dots and workspace counts.
+          const expecting = jobs.service?.state ? liveJobSessions(jobs.service.state.getSnapshot().rows) : new Map();
+          const waitingIds = new Set(scheduled.ids);
+          for (const id of expecting.keys()) waitingIds.add(id);
 
           // Reading a chat in the main view is reading it: acknowledge continuously, not only on a
           // sidebar click (owner report 2026-10-28 — chats that were read still came back unread).
@@ -329,7 +367,7 @@ window.__ModuleLoader__.load({
           // the "Completed" dot — green — which also displaces the schedule clock mark. Drop that
           // page-local reminder for chats whose task is still active, and for chats that ended in error
           // (their red dot is the truth; they must never look finished).
-          clearNativeCompletions(uiSessionRef.current, scheduled.ids, errorIds(sessions));
+          clearNativeCompletions(uiSessionRef.current, waitingIds, errorIds(sessions));
 
           // Session rows: additive dots in the leading cell. The native dot (pending / running /
           // completionUnread) owns that cell while it is shown; we only add ours when it is idle.
@@ -337,27 +375,38 @@ window.__ModuleLoader__.load({
             const id = row.getAttribute("data-row-key").slice("session:".length);
             const st = stateOf(id);
             const native = status.get(id);
-            const pendingTask = scheduled.ids.has(id);
+            const scheduledChat = scheduled.ids.has(id);
+            const liveJobs = expecting.get(id) || 0;
+            // A chat that is not finished because it expects something: a scheduled task still to
+            // come (the shipped schedule clock marks it) or a background job still running (the
+            // clock below marks it). Both suppress the finished-looking dots.
+            const waiting = scheduledChat || liveJobs > 0;
             // The red error dot outranks the other two, is not clearable by viewing, and is not blocked
             // by DSH's own completion reminder (which is cleared for it above but may race a re-render).
             const active = Boolean(native?.pendingInteraction || native?.running);
             const showRed = !active && redUnread(st);
             const nativeBusy = Boolean(active || native?.completionUnread);
-            const showYellow = !nativeBusy && !pendingTask && !showRed && yellowUnread(st, Number(read[id + ":y"] ?? 0));
-            const showGreen = !nativeBusy && !pendingTask && !showRed && !showYellow && id !== main && greenUnread(st, Number(read[id + ":g"] ?? 0));
+            const showYellow = !nativeBusy && !waiting && !showRed && yellowUnread(st, Number(read[id + ":y"] ?? 0));
+            const showGreen = !nativeBusy && !waiting && !showRed && !showYellow && id !== main && greenUnread(st, Number(read[id + ":g"] ?? 0));
+            // Our clock for job-expecting chats. Scheduled chats keep the shipped schedule clock, and
+            // a live row (running / pending interaction) keeps its native indicator in the same cell.
+            const showClock = !active && !showRed && !showYellow && liveJobs > 0 && !scheduledChat;
             const cell = row.querySelector(':scope > span[class*="slot"]') || row;
             const r = cell.querySelector(".dsh-needs-input-session-r");
             const y = cell.querySelector(".dsh-needs-input-session-y");
             const g = cell.querySelector(".dsh-needs-input-session-g");
+            const c = cell.querySelector(".dsh-needs-input-session-clock");
             if (showRed && !r) cell.appendChild(dot("dsh-needs-input-session-r", "The last turn failed with an error; it stays marked until you continue the chat", RED));
             if (!showRed && r) r.remove();
             if (showYellow && !y) cell.appendChild(dot("dsh-needs-input-session-y", st.needsInput === "failed" ? "Unread: the output token limit stopped the turn" : "Unread: the task is blocked and needs you", YELLOW));
             if (!showYellow && y) y.remove();
             if (showGreen && !g) cell.appendChild(dot("dsh-needs-input-session-g", "Unread: the task finished", GREEN));
             if (!showGreen && g) g.remove();
+            if (showClock && !c) cell.appendChild(clockMark("Waiting for " + liveJobs + " background job" + (liveJobs === 1 ? "" : "s") + " to finish"));
+            if (!showClock && c) c.remove();
           }
 
-          const counts = workspaceCounts(snap, read, main, scheduled.ids);
+          const counts = workspaceCounts(snap, read, main, waitingIds);
           for (const row of document.querySelectorAll('[data-row-key^="workspace:"]')) {
             const id = row.getAttribute("data-row-key").slice("workspace:".length);
             const c = counts.get(id) || { red: 0, yellow: 0, green: 0 };
@@ -451,12 +500,38 @@ window.__ModuleLoader__.load({
           document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
         }
       }
+      // Background-job rosters (owner request 2026-12-12): one reference-counted job/list watch per
+      // listed session — the same pattern the session header's job list uses — so the sidebar knows
+      // which chats expect a live job. Roster changes repaint through the shared refresh event.
+      const jobsService = ctx.get ? ctx.get("jobs") : undefined;
+      jobs.service = jobsService || null;
+      const reconcileJobs = () => {
+        if (!jobs.service) return;
+        const list = sessions ? sessions.list.getSnapshot() : undefined;
+        const ids = Object.keys(list?.byId || {});
+        const keep = new Set(ids);
+        for (const [sid, stop] of [...jobs.watched]) {
+          if (!keep.has(sid)) { try { stop(); } catch { /* stream already closed */ } jobs.watched.delete(sid); }
+        }
+        for (const sid of ids) {
+          if (jobs.watched.has(sid)) continue;
+          try { jobs.watched.set(sid, jobs.service.watchRows(sid)); } catch { /* no roster for this session */ }
+        }
+      };
+      if (jobsService?.state?.subscribe) {
+        ctx.effect(() => jobsService.state.subscribe(() => { window.dispatchEvent(new Event("dsh-needs-input-refresh")); }), "dsh-needs-input: jobs rosters");
+      }
+      ctx.effect(() => () => {
+        for (const [, stop] of jobs.watched) { try { stop(); } catch { /* already closed */ } }
+        jobs.watched.clear();
+      }, "dsh-needs-input: jobs roster watches");
       // The main chat auto-acknowledges: when a chat is open in the main view, mark it read as it
       // finishes so a later refresh does not resurrect a dot for the chat the user was watching.
       const sessions = ctx.get ? ctx.get("sessions") : undefined;
       if (sessions?.list?.subscribe) {
         ctx.effect(() => sessions.list.subscribe(() => {
           const list = sessions.list.getSnapshot();
+          reconcileJobs();
           const main = Object.values(list.byId || {}).find((s) => (s.retainedBy?.mainView ?? 0) > 0)?.id;
           if (!main) return;
           const st = list.projectionsBySession?.[main]?.values?.needsInput;
@@ -468,6 +543,7 @@ window.__ModuleLoader__.load({
           if (read[main + ":y"] !== y || read[main + ":g"] !== g) writeMarks({ ...read, [main + ":y"]: y, [main + ":g"]: g });
         }), "dsh-needs-input: main-view acknowledgement");
       }
+      reconcileJobs();
       // shell.overlay is a `list` seat (additive, always mounted at root, click-through) and
       // carries useSessions/useWorkspaces/useSessionStatus. NOT sidebar.workspaces: that is a
       // `single` seat and a second registration would shadow the shipped WorkspaceBrowser.
@@ -481,11 +557,12 @@ window.__ModuleLoader__.load({
     exports.name = "dsh-needs-input";
     // cordis throws "cannot get property \"remote\" without inject" on ANY undeclared ctx.* read (optional
     // chaining does not help), and the browser swallows it into fiber state "failed" (2026-10-28).
-    exports.inject = ["slots", "sessions", "remote", "remote.settings", "remote.schedule", "uiSession"];   // cordis checks EVERY level of a ctx.* read: the parent service AND the nested path
+    exports.inject = ["slots", "sessions", "remote", "remote.settings", "remote.schedule", "uiSession", "jobs"];   // cordis checks EVERY level of a ctx.* read: the parent service AND the nested path
     exports.apply = apply;
     exports.workspaceCounts = workspaceCounts; // exposed for verify.mjs
     exports.seedMarks = seedMarks;             // exposed for verify.mjs
     exports.activeScheduleSessions = activeScheduleSessions;
+    exports.liveJobSessions = liveJobSessions;     // exposed for verify.mjs
     exports.errorIds = errorIds;
     exports.clearNativeCompletions = clearNativeCompletions;
     exports.combineMarks = combineMarks;       // exposed for verify.mjs

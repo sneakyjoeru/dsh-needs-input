@@ -204,3 +204,42 @@ console.log('running chats excluded: ok');
   assert.equal(mod.clearNativeCompletions(ui, ['sched'], mod.errorIds(snap)), false, 'second pass is a no-op');
   console.log('no green for failed chats: ok');
 }
+
+// 13. Expecting chats (owner request 2026-12-12): a chat whose turn ended while one of its OWN
+//     background jobs is still live is not finished — the green dot yields to a clock mark. Only
+//     running/stopping jobs the session owns count; terminal jobs, other sessions' jobs, and the
+//     unowned ones every roster carries never make a chat expect.
+{
+  const counts = mod.liveJobSessions({
+    a: [
+      { id: 'j1', owner: 'a', status: 'running' },
+      { id: 'j2', owner: 'a', status: 'stopping' },
+      { id: 'j3', owner: 'a', status: 'completed' },
+    ],
+    b: [
+      { id: 'j4', status: 'running' },                 // unowned: visible to every session
+      { id: 'j5', owner: 'c', status: 'running' },     // belongs to another chat
+    ],
+    c: [{ id: 'j5', owner: 'c', status: 'failed' }],
+  });
+  assert.deepEqual([...counts], [['a', 2]], 'only own running/stopping jobs count; unowned, foreign and terminal ones do not');
+  assert.equal(mod.liveJobSessions({}).size, 0, 'no rosters -> nobody expects');
+  assert.equal(mod.liveJobSessions(undefined).size, 0, 'a missing snapshot is safe');
+  // The workspace aggregate skips an expecting chat exactly like a scheduled one.
+  const snap = {
+    sessions: { byId: { a: {}, b: {} }, projectionsBySession: {
+      a: { values: { needsInput: { needsInput: 'none', needsInputSeq: 1, completedSeq: 5 } } },
+      b: { values: { needsInput: { needsInput: 'none', needsInputSeq: 1, completedSeq: 6 } } },
+    } },
+    workspaces: { items: [{ workspaceId: 'w', sessionIds: ['a', 'b'] }], archivedSessionIds: [] },
+    status: new Map(),
+  };
+  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, new Set(['a'])).get('w'), { red: 0, yellow: 0, green: 1 }, 'the expecting chat is not counted; the finished one is');
+  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, new Set()).get('w'), { red: 0, yellow: 0, green: 2 }, 'with no watches yet both finished chats count');
+  // The native completion reminder is cleared for waiting chats (scheduled union expecting), so the
+  // row goes idle and the clock mark owns the leading cell instead of the green done dot.
+  const ui = { completionUnread: new Set(['a', 'b']), published: 0, publishStatus() { this.published++; } };
+  assert.equal(mod.clearNativeCompletions(ui, new Set(['a']), new Set()), true);
+  assert.deepEqual([...ui.completionUnread], ['b'], 'only the expecting chat loses the finished-looking dot');
+  console.log('expecting-chat clock: ok');
+}

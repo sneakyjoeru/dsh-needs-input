@@ -31,6 +31,12 @@ chat is continued, which resets the chat's state on the host.
 - blank draft sessions other than the one currently open
 - chats with an **active scheduled task** — the shipped schedule plugin's clock mark shows instead, and the
   redo dots return once the task is no longer active
+- chats with a **live background job** (owner request 2026-12-12) — a chat whose turn ended while one of its
+  own background jobs is still running or stopping is *expecting*, not finished: it gets a clock mark of its
+  own (the same glyph and size as the schedule mark) instead of the green finished dot, and the native
+  "Completed" reminder is cleared for it so the row goes idle and the clock owns the leading cell. Only jobs
+  the chat owns count; terminal jobs and the unowned ones every roster carries never light a chat. The dots
+  return once the job settles.
 - **running** chats — a chat in the middle of a turn is not finished, so it lights nothing in its workspace
 
 ## Rendering
@@ -39,11 +45,11 @@ chat is continued, which resets the chat's state on the host.
   workspace title, one per colour, with the chat count in the tooltip.
 - DSH's own row indicators (pending interaction, running, completion reminder) keep priority: the plugin draws
   its dot only when the native indicator is idle.
-- DSH's in-page "completed" reminder is cleared for two kinds of chat: one with an active scheduled task (so the
-  clock stays visible) and one whose last turn failed (a failed chat must never show the green finished dot — the
-  reminder would otherwise paint green until the chat is opened). This touches the `uiSession` service
-  defensively: if a future DSH changes it, the row falls back to the normal completion reminder instead of
-  breaking.
+- DSH's in-page "completed" reminder is cleared for three kinds of chat: one with an active scheduled task (so the
+  schedule clock stays visible), one with a live background job (so this plugin's clock stays visible), and one
+  whose last turn failed (a failed chat must never show the green finished dot — the reminder would otherwise
+  paint green until the chat is opened). This touches the `uiSession` service defensively: if a future DSH
+  changes it, the row falls back to the normal completion reminder instead of breaking.
 
 ## Install (web profile)
 
@@ -61,7 +67,7 @@ chat is continued, which resets the chat's state on the host.
 - **Browser** (`client.js`): paints the dots into the `shell.overlay` seat and calls only the settings and
   schedule-catalog APIs.
 
-Services used — browser: `slots`, `sessions`, `remote`, `remote.settings`, `remote.schedule`, `uiSession`;
+Services used — browser: `slots`, `sessions`, `remote`, `remote.settings`, `remote.schedule`, `uiSession`, `jobs`;
 host: `sessionProjections`, `settings`.
 
 ## Behaviour notes
