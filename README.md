@@ -14,6 +14,20 @@ Three independent colours, because three different things can happen to a chat:
 Red is deliberately not clearable by reading: an error is not resolved by looking at it. It goes away when the
 chat is continued, which resets the chat's state on the host.
 
+## Workspace colours (owner request 2026-12-14)
+
+The workspace (folder) row aggregates its listed chats into up to three dots, one per colour, red first. Each
+chat lights exactly one colour, highest precedence first:
+
+| Dot | Workspace means | A chat contributes when |
+|---|---|---|
+| red | something stalled or needs you | its last turn ended on an error (sticky, until the chat is continued), or it ended `blocked` / on the token limit (until read), or it has a live pending question / approval / plan review (not for the chat already open) |
+| yellow | work in progress | the agent is running, or one of the chat's own background jobs is still live |
+| green | results ready | a turn completed and the chat is unread (the chat already open never counts) |
+
+A chat that is only scheduled — an active scheduled task, no live job, not running — lights nothing: its row's
+clock carries it (owner rule 2026-11-02). Archived chats, subagent children and blank drafts stay skipped.
+
 ## How read state works
 
 - A chat that is open in the main view is acknowledged continuously; clicking a sidebar row acknowledges it too.
@@ -30,14 +44,15 @@ chat is continued, which resets the chat's state on the host.
 - subagent children
 - blank draft sessions other than the one currently open
 - chats with an **active scheduled task** — the shipped schedule plugin's clock mark shows instead, and the
-  redo dots return once the task is no longer active
+  redo dots return once the task is no longer active (a scheduled-only chat also lights no workspace dot)
 - chats with a **live background job** (owner request 2026-12-12) — a chat whose turn ended while one of its
   own background jobs is still running or stopping is *expecting*, not finished: it gets a clock mark of its
   own (the same glyph and size as the schedule mark) instead of the green finished dot, and the native
   "Completed" reminder is cleared for it so the row goes idle and the clock owns the leading cell. Only jobs
   the chat owns count; terminal jobs and the unowned ones every roster carries never light a chat. The dots
   return once the job settles.
-- **running** chats — a chat in the middle of a turn is not finished, so it lights nothing in its workspace
+- **running** chats — a chat in the middle of a turn is not finished: its row shows the native running dot, and
+  its workspace counts it as yellow ("working"); it never counts as finished (owner report 2026-11-02).
 
 ## Rendering
 

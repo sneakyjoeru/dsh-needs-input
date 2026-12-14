@@ -266,21 +266,20 @@ window.__ModuleLoader__.load({
       return changed ? next : null;
     }
 
-    // Workspace rows: independent yellow and green aggregates over the members the sidebar would
-    // list, including rows that are collapsed or paged out of the tree. A chat that cannot be
-    // opened from that workspace never lights it: archived chats (owner rule 2026-10-27 — "if all
-    // chats are archived there's nothing to view"), subagent children, and blank drafts other than
-    // the current one (the same rule as the shipped sidebar's sessionVisible, default filter).
-    function workspaceCounts({ sessions, workspaces, status }, read, main, scheduledIds) {
+    // Workspace rows: one aggregate per colour over the members the sidebar would list, including
+    // rows that are collapsed or paged out of the tree (owner request 2026-12-14: a workspace with
+    // a working chat is yellow, green when chats finished successfully, red when an error stalled a
+    // chat or the owner's input is needed). Each listed chat lights exactly one colour, highest
+    // first: red (error or needs-you) > yellow (working: agent running or a live background job) >
+    // green (finished, unread). A chat that cannot be opened from that workspace never lights it:
+    // archived chats (owner rule 2026-10-27 — "if all chats are archived there's nothing to view"),
+    // subagent children, and blank drafts other than the current one (the same rule as the shipped
+    // sidebar's sessionVisible, default filter). A chat that is only scheduled — no live job, not
+    // running — lights nothing (owner rule 2026-11-02): its row's clock carries it.
+    function workspaceCounts({ sessions, workspaces, status }, read, main, scheduledIds, expectingIds) {
       const archived = new Set(workspaces.archivedSessionIds || []);
       const listed = (id) => {
         if (archived.has(id)) return false;
-        if (scheduledIds?.has?.(id)) return false; // task still scheduled: not finished yet
-        // A running chat is not finished: its row shows the native "running" dot and none of ours,
-        // so the workspace must not count its previous completion either (owner report 2026-11-02:
-        // the one active chat lit its whole workspace).
-        if (status?.get?.(id)?.running) return false;
-
         const s = sessions.byId?.[id];
         if (s?.origin === "subagent") return false;
         if (s?.blank && id !== main) return false;
@@ -293,9 +292,19 @@ window.__ModuleLoader__.load({
         for (const id of w.sessionIds || []) {
           if (!listed(id)) continue;
           const st = stateOf(id);
-          if (redUnread(st)) red++;
-          else if (yellowUnread(st, Number(read[id + ":y"] ?? 0))) yellow++;
-          else if (id !== main && (greenUnread(st, Number(read[id + ":g"] ?? 0)) || status?.get?.(id)?.completionUnread)) green++;
+          const native = status?.get?.(id);
+          // Red leads: an error that stalled the chat (sticky), or the owner's input is needed —
+          // a turn that ended blocked / on the token limit (until read) or a live pending question,
+          // approval or plan review (the chat the owner is in already shows it on screen).
+          if (redUnread(st) || yellowUnread(st, Number(read[id + ":y"] ?? 0))
+            || Boolean(native?.pendingInteraction && id !== main)) { red++; continue; }
+          // Yellow: the chat is working — the agent is running, or one of its background jobs is
+          // still live (owner request 2026-12-14).
+          if (native?.running || expectingIds?.has?.(id)) { yellow++; continue; }
+          // Scheduled-only chats are neither working nor finished: the row's clock carries them.
+          if (scheduledIds?.has?.(id)) continue;
+          // Green: finished successfully, unread; the chat the owner is in is already read.
+          if (id !== main && (greenUnread(st, Number(read[id + ":g"] ?? 0)) || native?.completionUnread)) green++;
         }
         counts.set(w.workspaceId, { red, yellow, green });
       }
@@ -406,7 +415,7 @@ window.__ModuleLoader__.load({
             if (!showClock && c) c.remove();
           }
 
-          const counts = workspaceCounts(snap, read, main, waitingIds);
+          const counts = workspaceCounts(snap, read, main, scheduled.ids, expecting);
           for (const row of document.querySelectorAll('[data-row-key^="workspace:"]')) {
             const id = row.getAttribute("data-row-key").slice("workspace:".length);
             const c = counts.get(id) || { red: 0, yellow: 0, green: 0 };
@@ -428,7 +437,7 @@ window.__ModuleLoader__.load({
             const y = anchor.querySelector(".dsh-needs-input-ws-y");
             const g = anchor.querySelector(".dsh-needs-input-ws-g");
             const tight = (node) => { node.style.width = "9px"; return node; };
-            // Red (a chat in this workspace ended on an error) leads the row.
+            // Red (an error stalled a chat, or a chat needs the owner's input) leads the row.
             if (c.red && !r) anchor.insertBefore(tight(dot("dsh-needs-input-ws-r", "", RED)), anchor.firstChild);
             if (!c.red && r) r.remove();
             if (c.yellow && !y) anchor.appendChild(tight(dot("dsh-needs-input-ws-y", "", YELLOW)));
@@ -438,8 +447,8 @@ window.__ModuleLoader__.load({
             const rr = anchor.querySelector(".dsh-needs-input-ws-r");
             const yy = anchor.querySelector(".dsh-needs-input-ws-y");
             const gg = anchor.querySelector(".dsh-needs-input-ws-g");
-            if (rr) { rr.title = c.red + " chat" + (c.red === 1 ? "" : "s") + " ended on an error (stays until continued)"; rr.setAttribute("aria-label", rr.title); }
-            if (yy) { yy.title = c.yellow + " chat" + (c.yellow === 1 ? "" : "s") + " need your input"; yy.setAttribute("aria-label", yy.title); }
+            if (rr) { rr.title = c.red + " chat" + (c.red === 1 ? "" : "s") + " stalled on an error or need your input"; rr.setAttribute("aria-label", rr.title); }
+            if (yy) { yy.title = c.yellow + " chat" + (c.yellow === 1 ? "" : "s") + " still working"; yy.setAttribute("aria-label", yy.title); }
             if (gg) { gg.title = c.green + " finished chat" + (c.green === 1 ? "" : "s") + " unread"; gg.setAttribute("aria-label", gg.title); }
           }
         };

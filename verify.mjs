@@ -78,9 +78,9 @@ assert.deepEqual(wc.get('allArchived'), { red: 0, yellow: 0, green: 0 }, 'all ch
 assert.deepEqual(wc.get('onlyHidden'), { red: 0, yellow: 0, green: 0 }, 'subagent children and non-current blank drafts never count');
 assert.deepEqual(wc.get('mixed'), { red: 0, yellow: 0, green: 1 }, 'the archived member is skipped, the live one still counts');
 assert.deepEqual(wc.get('empty'), { red: 0, yellow: 0, green: 0 }, 'empty workspace -> no indicator');
-assert.deepEqual(mod.workspaceCounts(snap, {}, 'draft').get('onlyHidden'), { red: 0, yellow: 1, green: 0 }, 'the CURRENT blank draft is listed, so it counts');
+assert.deepEqual(mod.workspaceCounts(snap, {}, 'draft').get('onlyHidden'), { red: 1, yellow: 0, green: 0 }, 'the CURRENT blank draft is listed; a blocked chat is red (needs you) under the 2026-12-14 spec');
 const unarchived = { ...snap, workspaces: { ...snap.workspaces, archivedSessionIds: [] } };
-assert.deepEqual(mod.workspaceCounts(unarchived, {}, undefined).get('allArchived'), { red: 0, yellow: 1, green: 1 }, 'unarchiving brings the dots back');
+assert.deepEqual(mod.workspaceCounts(unarchived, {}, undefined).get('allArchived'), { red: 1, yellow: 0, green: 1 }, 'unarchiving brings the dots back: blocked is red, finished is green');
 
 // 5. Fresh browser / cleared storage must NOT light up every finished chat (owner report 2026-10-27:
 //    "occasionally marks all chats in workspace as unread"). Marks seed only for old activity; a chat
@@ -140,37 +140,48 @@ assert.equal(mod.pickNamespace([]), null, 'no namespace yet -> local only');
 
 console.log('ALL PASS: wrapper, registration, projection, watermarks, workspace aggregation, hidden chats, first-visit seeding, host-side shared marks');
 
-// 9. Scheduled tasks (2026-11-02): a chat with an ACTIVE task gets no yellow/green; inactive tasks do not hide it.
+// 9. Scheduled tasks (2026-11-02) + workspace colours (2026-12-14): a chat that is only scheduled
+//    (no live job, not running) lights no workspace colour — its row's clock carries it; an
+//    attention state still shows, and a running/expecting chat lights yellow.
 {
   const ids = mod.activeScheduleSessions([
     { sessionId: 'cron', status: 'active' }, { sessionId: 'done', status: 'inactive' }, null, { status: 'active' },
   ]);
   assert.deepEqual([...ids], ['cron'], 'only active tasks with a session id count');
-  const snap = {
+  const idle = { needsInput: 'none', needsInputSeq: 1, completedSeq: 4 };
+  const mk = (cronState) => ({
     sessions: { byId: { cron: {}, done: {} }, projectionsBySession: {
-      cron: { values: { needsInput: { needsInput: 'blocked', needsInputSeq: 9, completedSeq: 8 } } },
+      cron: { values: { needsInput: cronState } },
       done: { values: { needsInput: { needsInput: 'none', needsInputSeq: 1, completedSeq: 5 } } },
     } },
     workspaces: { items: [{ workspaceId: 'w', sessionIds: ['cron', 'done'] }], archivedSessionIds: [] },
-    status: new Map([['cron', { completionUnread: true }]]),
-  };
-  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, ids).get('w'), { red: 0, yellow: 0, green: 1 }, 'scheduled chat (even with native completionUnread) is not counted; the finished one is');
-  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, new Set()).get('w'), { red: 0, yellow: 1, green: 1 }, 'once the task ends the chat counts again');
+    status: new Map(),
+  });
+  assert.deepEqual(mod.workspaceCounts(mk(idle), {}, undefined, ids, new Map()).get('w'), { red: 0, yellow: 0, green: 1 }, 'a scheduled-only chat (finished its turn) is not counted; the finished one is');
+  assert.deepEqual(mod.workspaceCounts(mk(idle), {}, undefined, new Set(), new Map()).get('w'), { red: 0, yellow: 0, green: 2 }, 'once the task ends the chat counts again');
+  // An attention state on a scheduled chat still shows red: the owner's input is needed either way.
+  assert.deepEqual(mod.workspaceCounts(mk({ needsInput: 'blocked', needsInputSeq: 9, completedSeq: 8 }), {}, undefined, ids, new Map()).get('w'), { red: 1, yellow: 0, green: 1 }, 'blocked beats the schedule exclusion');
+  // A running chat lights yellow even while its task is still active.
+  const runningSnap = mk(idle);
+  runningSnap.status = new Map([['cron', { running: true }]]);
+  assert.deepEqual(mod.workspaceCounts(runningSnap, {}, undefined, ids, new Map()).get('w'), { red: 0, yellow: 1, green: 1 }, 'a running scheduled chat is working: yellow');
 }
 console.log('schedule suppression: ok');
 
-// 10. A RUNNING chat never counts toward its workspace (its row shows the native running dot only).
+// 10. A RUNNING chat is "working" (owner request 2026-12-14): it lights the workspace yellow and
+//     never counts as finished (owner report 2026-11-02 — the active chat must not paint a
+//     finished-looking dot).
 {
   const snap = {
     sessions: { byId: { live: {} }, projectionsBySession: { live: { values: { needsInput: { needsInput: 'none', needsInputSeq: 693, completedSeq: 688 } } } } },
     workspaces: { items: [{ workspaceId: 'w', sessionIds: ['live'] }], archivedSessionIds: [] },
     status: new Map([['live', { running: true }]]),
   };
-  assert.deepEqual(mod.workspaceCounts(snap, { 'live:g': 578 }, undefined).get('w'), { red: 0, yellow: 0, green: 0 }, 'running chat is not "finished unread"');
+  assert.deepEqual(mod.workspaceCounts(snap, { 'live:g': 578 }, undefined).get('w'), { red: 0, yellow: 1, green: 0 }, 'a running chat is working, not finished-unread');
   snap.status = new Map([['live', { running: false }]]);
-  assert.deepEqual(mod.workspaceCounts(snap, { 'live:g': 578 }, undefined).get('w'), { red: 0, yellow: 0, green: 1 }, 'once it stops (not open), it counts');
+  assert.deepEqual(mod.workspaceCounts(snap, { 'live:g': 578 }, undefined).get('w'), { red: 0, yellow: 0, green: 1 }, 'once it stops (not open), it counts as finished');
 }
-console.log('running chats excluded: ok');
+console.log('running chats are yellow: ok');
 
 // 11. RED error dot (owner rule 2026-11-03): counted even when fully read, cleared only by continuing
 //     the chat, and never swallowed by the first-visit seeding.
@@ -234,12 +245,41 @@ console.log('running chats excluded: ok');
     workspaces: { items: [{ workspaceId: 'w', sessionIds: ['a', 'b'] }], archivedSessionIds: [] },
     status: new Map(),
   };
-  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, new Set(['a'])).get('w'), { red: 0, yellow: 0, green: 1 }, 'the expecting chat is not counted; the finished one is');
-  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, new Set()).get('w'), { red: 0, yellow: 0, green: 2 }, 'with no watches yet both finished chats count');
+  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, new Set(), new Map([['a', 1]])).get('w'), { red: 0, yellow: 1, green: 1 }, 'the expecting chat is working (yellow); the finished one is green');
+  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined, new Set(), new Map()).get('w'), { red: 0, yellow: 0, green: 2 }, 'with no live jobs both finished chats count');
   // The native completion reminder is cleared for waiting chats (scheduled union expecting), so the
   // row goes idle and the clock mark owns the leading cell instead of the green done dot.
   const ui = { completionUnread: new Set(['a', 'b']), published: 0, publishStatus() { this.published++; } };
   assert.equal(mod.clearNativeCompletions(ui, new Set(['a']), new Set()), true);
   assert.deepEqual([...ui.completionUnread], ['b'], 'only the expecting chat loses the finished-looking dot');
   console.log('expecting-chat clock: ok');
+}
+
+// 14. Workspace colour spec (owner request 2026-12-14): red = an error stalled the chat OR the
+//     owner's input is needed (blocked / max-tokens until read, or a live pending question);
+//     yellow = a working chat (agent running or a live background job); green = finished
+//     successfully, unread. Each chat lights one colour; the chat the owner is in never lights green.
+{
+  const st = (needsInput, seq = 3, completed = 0) => ({ values: { needsInput: { needsInput, needsInputSeq: seq, completedSeq: completed } } });
+  const snap = {
+    sessions: { byId: { err: {}, ask: {}, work: {}, fin: {} }, projectionsBySession: {
+      err: st('error'), ask: st('none'), work: st('none', 1, 4), fin: st('none', 1, 5),
+    } },
+    workspaces: { items: [{ workspaceId: 'w', sessionIds: ['err', 'ask', 'work', 'fin'] }], archivedSessionIds: [] },
+    status: new Map([
+      ['err', { running: false }],
+      ['ask', { running: true, pendingInteraction: { key: 'q1', kind: 'question', sessionId: 'ask' } }],
+      ['work', { running: true }],
+      ['fin', { running: false, completionUnread: true }],
+    ]),
+  };
+  assert.deepEqual(mod.workspaceCounts(snap, {}, undefined).get('w'), { red: 2, yellow: 1, green: 1 },
+    'err=red (error), ask=red (pending question outranks running), work=yellow (running), fin=green');
+  assert.deepEqual(mod.workspaceCounts(snap, {}, 'fin').get('w'), { red: 2, yellow: 1, green: 0 }, 'the open chat never counts as finished-unread');
+  assert.deepEqual(mod.workspaceCounts(snap, {}, 'ask').get('w'), { red: 1, yellow: 2, green: 1 }, 'a pending question in the open chat is already on screen: it counts as working, not red');
+  // Attention (blocked/max-tokens) folds into red and stays read-gated like the old yellow dot.
+  const blockedSnap = { ...snap, sessions: { ...snap.sessions, projectionsBySession: { ...snap.sessions.projectionsBySession, work: st('blocked', 9, 0) } } };
+  assert.deepEqual(mod.workspaceCounts(blockedSnap, {}, undefined).get('w'), { red: 3, yellow: 0, green: 1 }, 'a blocked chat is red (needs you), not yellow');
+  assert.deepEqual(mod.workspaceCounts(blockedSnap, { 'work:y': 9 }, undefined).get('w'), { red: 2, yellow: 1, green: 1 }, 'reading it clears the attention red; the running chat turns yellow again');
+  console.log('workspace colour spec: ok');
 }
