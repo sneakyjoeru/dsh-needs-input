@@ -288,7 +288,7 @@ window.__ModuleLoader__.load({
       const stateOf = (id) => sessions.projectionsBySession?.[id]?.values?.needsInput;
       const counts = new Map();
       for (const w of workspaces.items || []) {
-        let red = 0, yellow = 0, green = 0;
+        let red = 0, yellow = 0, green = 0, spin = 0;
         for (const id of w.sessionIds || []) {
           if (!listed(id)) continue;
           const st = stateOf(id);
@@ -299,14 +299,19 @@ window.__ModuleLoader__.load({
           if (redUnread(st) || yellowUnread(st, Number(read[id + ":y"] ?? 0))
             || Boolean(native?.pendingInteraction && id !== main)) { red++; continue; }
           // Yellow: the chat is working — the agent is running, or one of its background jobs is
-          // still live (owner request 2026-12-14).
-          if (native?.running || expectingIds?.has?.(id)) { yellow++; continue; }
+          // still live (owner request 2026-12-14). A running chat additionally raises `spin`: the
+          // workspace then paints the yellow as a spinning ring, not a static dot.
+          if (native?.running || expectingIds?.has?.(id)) {
+            yellow++;
+            if (native?.running) spin++;
+            continue;
+          }
           // Scheduled-only chats are neither working nor finished: the row's clock carries them.
           if (scheduledIds?.has?.(id)) continue;
           // Green: finished successfully, unread; the chat the owner is in is already read.
           if (id !== main && (greenUnread(st, Number(read[id + ":g"] ?? 0)) || native?.completionUnread)) green++;
         }
-        counts.set(w.workspaceId, { red, yellow, green });
+        counts.set(w.workspaceId, { red, yellow, green, spin });
       }
       return counts;
     }
@@ -331,6 +336,24 @@ window.__ModuleLoader__.load({
       node.setAttribute("aria-label", label);
       node.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:20px;color:var(--dsw-alias-label-tertiary)";
       node.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke-width="1.5" width="14" height="14" aria-hidden="true"><path d="M8 14C11.3137 14 14 11.3137 14 8C14 4.68629 11.3137 2 8 2C4.68629 2 2 4.68629 2 8C2 11.3137 4.68629 14 8 14Z" stroke="currentColor"></path><path d="M8 4.31V8.46L11 10.08" stroke="currentColor"></path></svg>';
+      return node;
+    }
+    /** The yellow workspace mark: a static dot, or — while a chat is actually running — the same
+     *  spinning ring the native row uses, in the warning colour (owner request 2026-12-14). The
+     *  keyframes live in the one <style> this plugin injects at apply(); reduced motion drops the
+     *  animation and leaves a static partial ring, which still reads differently from the dot. */
+    function yellowWsMark(type) {
+      const node = document.createElement("span");
+      node.className = type === "spin" ? "dsh-needs-input-dot dsh-needs-input-ws-y dsh-needs-input-spin" : "dsh-needs-input-dot dsh-needs-input-ws-y";
+      node.setAttribute("data-ni-type", type);
+      node.setAttribute("role", "img");
+      if (type === "spin") {
+        node.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;width:11px;height:20px;color:" + YELLOW;
+        node.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="3" opacity="0.25"></circle><circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="16 150"></circle></svg>';
+      } else {
+        node.textContent = "\u25CF";
+        node.style.cssText = "display:inline-flex;align-items:center;justify-content:center;flex:none;width:9px;height:20px;font-size:9px;line-height:1;color:" + YELLOW;
+      }
       return node;
     }
     function Indicators({ useSessions, useWorkspaces, useSessionStatus }) {
@@ -440,7 +463,12 @@ window.__ModuleLoader__.load({
             // Red (an error stalled a chat, or a chat needs the owner's input) leads the row.
             if (c.red && !r) anchor.insertBefore(tight(dot("dsh-needs-input-ws-r", "", RED)), anchor.firstChild);
             if (!c.red && r) r.remove();
-            if (c.yellow && !y) anchor.appendChild(tight(dot("dsh-needs-input-ws-y", "", YELLOW)));
+            // Yellow: a static dot, or a spinning ring while a chat is actually running
+            // (owner request 2026-12-14); the node swaps type when the workspace moves between
+            // the two states so the ring never lingers after the last chat stops.
+            const wantYellow = c.spin > 0 ? "spin" : "dot";
+            if (c.yellow && !y) anchor.appendChild(yellowWsMark(wantYellow));
+            else if (c.yellow && y && y.getAttribute("data-ni-type") !== wantYellow) { y.remove(); anchor.appendChild(yellowWsMark(wantYellow)); }
             if (!c.yellow && y) y.remove();
             if (c.green && !g) anchor.appendChild(tight(dot("dsh-needs-input-ws-g", "", GREEN)));
             if (!c.green && g) g.remove();
@@ -492,6 +520,16 @@ window.__ModuleLoader__.load({
       // focus, so an acknowledgement made on another device clears the dots here too.
       server.remote = ctx?.remote || null;
       uiSessionRef.current = ctx?.uiSession || null;
+      // The yellow workspace spinner needs one keyframe rule; the plugin ships no stylesheet of
+      // its own, so inject it once per page (guarded: the verify harness has no document).
+      if (typeof document !== "undefined" && document.head && !document.getElementById("dsh-needs-input-style")) {
+        const style = document.createElement("style");
+        style.id = "dsh-needs-input-style";
+        style.textContent = "@keyframes dsh-ni-spin{to{transform:rotate(360deg)}}"
+          + ".dsh-needs-input-spin{animation:dsh-ni-spin 1.2s linear infinite}"
+          + "@media (prefers-reduced-motion:reduce){.dsh-needs-input-spin{animation:none}}";
+        document.head.appendChild(style);
+      }
       // Active scheduled tasks: initial read, every host change, and the same periodic/focus refresh.
       const refreshSchedules = () => { loadSchedules(server.remote).then((changed) => { if (changed) window.dispatchEvent(new Event("dsh-needs-input-refresh")); }); };
       if (server.remote?.schedule?.catalog) {

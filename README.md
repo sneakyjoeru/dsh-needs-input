@@ -22,7 +22,7 @@ chat lights exactly one colour, highest precedence first:
 | Dot | Workspace means | A chat contributes when |
 |---|---|---|
 | red | something stalled or needs you | its last turn ended on an error (sticky, until the chat is continued), or it ended `blocked` / on the token limit (until read), or it has a live pending question / approval / plan review (not for the chat already open) |
-| yellow | work in progress | the agent is running, or one of the chat's own background jobs is still live |
+| yellow | work in progress | the agent is running — painted as a spinning ring (owner request 2026-12-14), or one of the chat's own background jobs is still live (static dot) |
 | green | results ready | a turn completed and the chat is unread (the chat already open never counts) |
 
 A chat that is only scheduled — an active scheduled task, no live job, not running — lights nothing: its row's
@@ -52,7 +52,8 @@ clock carries it (owner rule 2026-11-02). Archived chats, subagent children and 
   the chat owns count; terminal jobs and the unowned ones every roster carries never light a chat. The dots
   return once the job settles.
 - **running** chats — a chat in the middle of a turn is not finished: its row shows the native running dot, and
-  its workspace counts it as yellow ("working"); it never counts as finished (owner report 2026-11-02).
+  its workspace counts it as yellow ("working", painted as a spinning ring); it never counts as finished
+  (owner report 2026-11-02).
 
 ## Rendering
 
