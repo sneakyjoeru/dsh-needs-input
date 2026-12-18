@@ -96,6 +96,11 @@ host: `sessionProjections`, `settings`.
 - Read marks are scoped to one DSH home: the `acks` list is stored in the profile patch, so switching profiles
   starts with a clean slate.
 
+- 2026-12-18: paints are coalesced to one per animation frame (a streaming reply used to trigger a full
+  sidebar repaint per DOM mutation); tooltips now say whether a chat is finished with nothing running or
+  scheduled, or still owes background jobs; the token-limit tooltip is shown for `max-tokens` (it was keyed
+  on the legacy `failed` state, which is painted red).
+
 ## Tests
 
 ```

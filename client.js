@@ -430,18 +430,18 @@ window.__ModuleLoader__.load({
             const c = cell.querySelector(".dsh-needs-input-session-clock");
             if (showRed && !r) cell.appendChild(dot("dsh-needs-input-session-r", "The last turn failed with an error; it stays marked until you continue the chat", RED));
             if (!showRed && r) r.remove();
-            if (showYellow && !y) cell.appendChild(dot("dsh-needs-input-session-y", st.needsInput === "failed" ? "Unread: the output token limit stopped the turn" : "Unread: the task is blocked and needs you", YELLOW));
+            if (showYellow && !y) cell.appendChild(dot("dsh-needs-input-session-y", st.needsInput === "max-tokens" ? "Unread: the output token limit stopped the turn" : "Unread: the task is blocked and needs you", YELLOW));
             if (!showYellow && y) y.remove();
-            if (showGreen && !g) cell.appendChild(dot("dsh-needs-input-session-g", "Unread: the task finished", GREEN));
+            if (showGreen && !g) cell.appendChild(dot("dsh-needs-input-session-g", "Finished, unread: no background job is running and nothing is scheduled for this chat", GREEN));
             if (!showGreen && g) g.remove();
-            if (showClock && !c) cell.appendChild(clockMark("Waiting for " + liveJobs + " background job" + (liveJobs === 1 ? "" : "s") + " to finish"));
+            if (showClock && !c) cell.appendChild(clockMark("Not finished: " + liveJobs + " background job" + (liveJobs === 1 ? " is" : "s are") + " still running; the chat resumes when " + (liveJobs === 1 ? "it ends" : "they end")));
             if (!showClock && c) c.remove();
           }
 
           const counts = workspaceCounts(snap, read, main, scheduled.ids, expecting);
           for (const row of document.querySelectorAll('[data-row-key^="workspace:"]')) {
             const id = row.getAttribute("data-row-key").slice("workspace:".length);
-            const c = counts.get(id) || { red: 0, yellow: 0, green: 0 };
+            const c = counts.get(id) || { red: 0, yellow: 0, green: 0, spin: 0 };
             // projectRow is a flex ROW but projectText is a flex COLUMN, so a dot appended inside
             // projectText wraps under the name. Insert one fixed cell as a row sibling right
             // before the title block: same line, before the workspace name, visible on hover too.
@@ -476,8 +476,15 @@ window.__ModuleLoader__.load({
             const yy = anchor.querySelector(".dsh-needs-input-ws-y");
             const gg = anchor.querySelector(".dsh-needs-input-ws-g");
             if (rr) { rr.title = c.red + " chat" + (c.red === 1 ? "" : "s") + " stalled on an error or need your input"; rr.setAttribute("aria-label", rr.title); }
-            if (yy) { yy.title = c.yellow + " chat" + (c.yellow === 1 ? "" : "s") + " still working"; yy.setAttribute("aria-label", yy.title); }
-            if (gg) { gg.title = c.green + " finished chat" + (c.green === 1 ? "" : "s") + " unread"; gg.setAttribute("aria-label", gg.title); }
+            if (yy) {
+              const parts = [];
+              if (c.spin) parts.push(c.spin + " running now");
+              const waitingJobs = c.yellow - (c.spin || 0);   // yellow but not running = a live background job
+              if (waitingJobs > 0) parts.push(waitingJobs + " waiting for background jobs");
+              yy.title = c.yellow + " chat" + (c.yellow === 1 ? "" : "s") + " still working" + (parts.length ? " (" + parts.join(", ") + ")" : "");
+              yy.setAttribute("aria-label", yy.title);
+            }
+            if (gg) { gg.title = c.green + " finished chat" + (c.green === 1 ? "" : "s") + " unread (nothing running or scheduled in " + (c.green === 1 ? "it" : "them") + ")"; gg.setAttribute("aria-label", gg.title); }
           }
         };
 
@@ -496,16 +503,28 @@ window.__ModuleLoader__.load({
         };
 
         paint();
-        const observer = new MutationObserver(paint);
+        // Coalesce: a streaming reply mutates the DOM hundreds of times a second and every paint
+        // walks all sidebar rows and re-parses the read marks. One paint per frame is enough
+        // (2026-12-18); a hidden tab gets a 250 ms timer because rAF does not fire there.
+        let queued = 0, timer = 0;
+        const run = () => { if (queued) cancelAnimationFrame(queued); if (timer) clearTimeout(timer); queued = 0; timer = 0; paint(); };
+        const schedulePaint = () => {
+          if (queued || timer) return;
+          if (typeof requestAnimationFrame === "function" && !document.hidden) queued = requestAnimationFrame(run);
+          else timer = setTimeout(run, 250);
+        };
+        const observer = new MutationObserver(schedulePaint);
         observer.observe(document.body, { childList: true, subtree: true });
         document.addEventListener("click", onClick, true);
-        window.addEventListener("storage", paint);
-        window.addEventListener("dsh-needs-input-refresh", paint);
+        window.addEventListener("storage", schedulePaint);
+        window.addEventListener("dsh-needs-input-refresh", schedulePaint);
         return () => {
           observer.disconnect();
+          if (queued) cancelAnimationFrame(queued);
+          if (timer) clearTimeout(timer);
           document.removeEventListener("click", onClick, true);
-          window.removeEventListener("storage", paint);
-          window.removeEventListener("dsh-needs-input-refresh", paint);
+          window.removeEventListener("storage", schedulePaint);
+          window.removeEventListener("dsh-needs-input-refresh", schedulePaint);
           for (const el of document.querySelectorAll(".dsh-needs-input-dot")) el.remove();
         };
       }, []);
