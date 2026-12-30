@@ -204,9 +204,11 @@ window.__ModuleLoader__.load({
     // with a new message (owner rule 2026-11-03 — "don't remove red dot for chats with errors").
     // 'failed' is the legacy state an older host wrote for BOTH error and max-tokens; today's host says
     // 'error'. Treat both as red so the dot works without waiting for a dsh restart (2026-11-03).
-    function redUnread(state) { return Boolean(state && (state.needsInput === "error" || state.needsInput === "failed")); }
+    // Owner 2026-12-30: 'blocked' is RED like an error, sticky until the chat is continued (the host
+    // projection resets it on the next user/message). Reading the chat must not clear it.
+    function redUnread(state) { return Boolean(state && (state.needsInput === "error" || state.needsInput === "failed" || state.needsInput === "blocked")); }
     function yellowUnread(state, read) {
-      return Boolean(state && (state.needsInput === "blocked" || state.needsInput === "max-tokens") && state.needsInputSeq > read);
+      return Boolean(state && state.needsInput === "max-tokens" && state.needsInputSeq > read);
     }
     function greenUnread(state, read) { return Boolean(state && state.completedSeq > 0 && state.completedSeq > read); }
 
@@ -428,9 +430,9 @@ window.__ModuleLoader__.load({
             const y = cell.querySelector(".dsh-needs-input-session-y");
             const g = cell.querySelector(".dsh-needs-input-session-g");
             const c = cell.querySelector(".dsh-needs-input-session-clock");
-            if (showRed && !r) cell.appendChild(dot("dsh-needs-input-session-r", "The last turn failed with an error; it stays marked until you continue the chat", RED));
+            if (showRed && !r) cell.appendChild(dot("dsh-needs-input-session-r", st.needsInput === "blocked" ? "The chat is blocked and needs you; it stays marked until you continue the chat or archive it" : "The last turn failed with an error; it stays marked until you continue the chat", RED));
             if (!showRed && r) r.remove();
-            if (showYellow && !y) cell.appendChild(dot("dsh-needs-input-session-y", st.needsInput === "max-tokens" ? "Unread: the output token limit stopped the turn" : "Unread: the task is blocked and needs you", YELLOW));
+            if (showYellow && !y) cell.appendChild(dot("dsh-needs-input-session-y", "Unread: the output token limit stopped the turn", YELLOW));
             if (!showYellow && y) y.remove();
             if (showGreen && !g) cell.appendChild(dot("dsh-needs-input-session-g", "Finished, unread: no background job is running and nothing is scheduled for this chat", GREEN));
             if (!showGreen && g) g.remove();

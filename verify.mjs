@@ -24,18 +24,20 @@ assert.equal(registrations[0].seat, 'shell.overlay', 'additive list seat, never 
 assert.equal(registrations[0].made.opts.name, 'shell.overlay');
 assert.equal(typeof registrations[0].made.component, 'function');
 
-// 2. Host projection: yellow on blocked/error/max-tokens, green on completed, independent sequences.
-const isYellow = (s, read = 0) => Boolean(s && (s.needsInput === 'blocked' || s.needsInput === 'max-tokens') && s.needsInputSeq > read);
+// 2. Host projection: red on blocked/error, yellow on max-tokens, green on completed, independent
+// sequences. 2026-12-30: a completed turn whose last assistant message says "blocked" is red too.
+const isYellow = (s, read = 0) => Boolean(s && s.needsInput === 'max-tokens' && s.needsInputSeq > read);
+const isRed = (s) => Boolean(s && (s.needsInput === 'error' || s.needsInput === 'failed' || s.needsInput === 'blocked'));
 const isGreen = (s, read = 0) => Boolean(s?.completedSeq > 0 && s.completedSeq > read);
 let state = needsInputProjection.init({}, 0);
-assert.deepEqual(state, { needsInput: 'none', needsInputSeq: 0, completedSeq: 0 });
+assert.deepEqual(state, { needsInput: 'none', needsInputSeq: 0, completedSeq: 0, lastText: '' });
 state = needsInputProjection.apply(state, { type: 'turn/end', seq: 4, time: 10, data: { reason: { kind: 'blocked' } } });
-assert.deepEqual(state, { needsInput: 'blocked', needsInputSeq: 4, completedSeq: 0 });
-assert.equal(isYellow(state), true);
+assert.deepEqual(state, { needsInput: 'blocked', needsInputSeq: 4, completedSeq: 0, lastText: '' });
+assert.equal(isRed(state), true);
 state = needsInputProjection.apply(state, { type: 'turn/end', seq: 5, time: 20, data: { reason: { kind: 'completed' } } });
-assert.deepEqual(state, { needsInput: 'blocked', needsInputSeq: 4, completedSeq: 5 }, 'completion does not erase outstanding yellow');
+assert.deepEqual(state, { needsInput: 'blocked', needsInputSeq: 4, completedSeq: 5, lastText: '' }, 'completion does not erase outstanding red');
 state = needsInputProjection.apply(state, { type: 'user/message', seq: 6, time: 30, data: {} });
-assert.deepEqual(state, { needsInput: 'none', needsInputSeq: 6, completedSeq: 5 }, 'reply clears yellow, keeps green');
+assert.deepEqual(state, { needsInput: 'none', needsInputSeq: 6, completedSeq: 5, lastText: '' }, 'reply clears red, keeps green');
 assert.equal(isGreen(state, 4), true);
 assert.equal(isGreen(state, 5), false, 'reading at/after the completion clears green');
 const errState = needsInputProjection.apply(needsInputProjection.init({}, 0), { type: 'turn/end', seq: 9, data: { reason: { kind: 'error', error: { message: 'x', code: 'UNKNOWN' } } } });
@@ -44,16 +46,38 @@ assert.equal(isYellow(errState), false, 'an error is RED, not yellow');
 assert.equal(mod.ackFor(errState, { y: 3, g: 1 }).y, 3, 'opening/reading an error chat does not acknowledge it');
 assert.equal(needsInputProjection.apply(errState, { type: 'user/message', seq: 10, data: { source: { kind: 'user' } } }).needsInput, 'none', 'the next message in the chat clears it - same model or another one');
 assert.equal(isYellow(needsInputProjection.apply(needsInputProjection.init({}, 0), { type: 'turn/end', seq: 9, data: { reason: { kind: 'max-tokens' } } })), true);
+// 2b. Owner 2026-12-30: a turn that COMPLETED while the agent's last message says the chat is
+// blocked (Mac offline, physical action needed) must light red like an explicit blocked end.
+{
+  let s = needsInputProjection.init({}, 0);
+  s = needsInputProjection.apply(s, { type: 'assistant/message', seq: 7, time: 5, data: { message: { content: [
+    { type: 'reasoning', text: 'noise' },
+    { type: 'text', text: 'Blocked on your physical access to the MacBook Air - I resume the moment it responds to ssh.' },
+  ] } } });
+  assert.equal(/blocked/i.test(s.lastText), true, 'lastText holds the assistant text');
+  s = needsInputProjection.apply(s, { type: 'turn/end', seq: 8, time: 6, data: { reason: { kind: 'completed' } } });
+  assert.equal(s.needsInput, 'blocked', 'completed-with-blocked-text folds to blocked');
+  assert.equal(s.needsInputSeq, 8);
+  s = needsInputProjection.apply(s, { type: 'user/message', seq: 9, time: 7, data: {} });
+  assert.equal(s.needsInput, 'none', 'the next message in the chat clears it');
+  // A clean completion stays green, not red.
+  let c = needsInputProjection.init({}, 0);
+  c = needsInputProjection.apply(c, { type: 'assistant/message', seq: 1, time: 1, data: { message: { content: [{ type: 'text', text: 'Job finished: all done.' }] } } });
+  c = needsInputProjection.apply(c, { type: 'turn/end', seq: 2, time: 2, data: { reason: { kind: 'completed' } } });
+  assert.equal(c.needsInput, 'none', 'a clean completed turn is not blocked');
+  assert.equal(c.completedSeq, 2);
+}
 
 // 3. Workspace aggregation: both colours independent; a yellow chat is not double-counted as green.
 const states = { a: { needsInput: 'blocked', needsInputSeq: 11, completedSeq: 12 }, b: { needsInput: 'none', needsInputSeq: 3, completedSeq: 12 }, c: { needsInput: 'none', needsInputSeq: 0, completedSeq: 0 } };
 const count = (ids, reads = {}) => ids.reduce((acc, id) => {
-  if (isYellow(states[id], reads[id + ':y'] ?? 0)) acc.yellow++;
+  if (isRed(states[id])) acc.red++;
+  else if (isYellow(states[id], reads[id + ':y'] ?? 0)) acc.yellow++;
   else if (isGreen(states[id], reads[id + ':g'] ?? 0)) acc.green++;
   return acc;
 }, { red: 0, yellow: 0, green: 0 });
-assert.deepEqual(count(['a', 'b', 'c']), { red: 0, yellow: 1, green: 1 });
-assert.deepEqual(count(['a', 'b', 'c'], { 'b:g': 12 }), { red: 0, yellow: 1, green: 0 }, 'opening b clears the workspace green');
+assert.deepEqual(count(['a', 'b', 'c']), { red: 1, yellow: 0, green: 1 }, 'blocked is red (2026-12-30), finished is green');
+assert.deepEqual(count(['a', 'b', 'c'], { 'b:g': 12 }), { red: 1, yellow: 0, green: 0 }, 'opening b clears the workspace green; the blocked chat stays red');
 // 4. The SHIPPED workspaceCounts: a workspace whose chats are all archived (or are subagent
 //    children / stale blank drafts) has nothing to open, so it must show no dot (owner 2026-10-27).
 const proj = (st) => ({ values: { needsInput: st } });
@@ -105,7 +129,7 @@ assert.equal(seeded['old1:g'], 12, 'old completion recorded as already read');
 assert.equal(seeded['old2:y'], 11, 'old block recorded as already read');
 assert.equal(seeded['fresh:y'], undefined, 'activity newer than the page load stays unseeded');
 assert.equal(seeded['fresh:g'], undefined);
-assert.deepEqual(mod.workspaceCounts(seedSnap, seeded, undefined).get('w'), { red: 0, yellow: 0, green: 1, spin: 0 }, 'only the chat that finished while watching counts; not the whole workspace');
+assert.deepEqual(mod.workspaceCounts(seedSnap, seeded, undefined).get('w'), { red: 1, yellow: 0, green: 1, spin: 0 }, 'only the chat that finished while watching counts as green; the old blocked chat stays red (sticky), the old finished one is seeded read');
 assert.equal(mod.seedMarks(seedSnap, seeded, NOW), null, 'already-seeded marks are never rewritten (no loop, read state preserved)');
 const partial = { 'old1:y': 11, 'old1:g': 12 };
 const afterPartial = mod.seedMarks(seedSnap, partial, NOW);
@@ -192,7 +216,7 @@ console.log('running chats are yellow: ok');
     workspaces: { items: [{ workspaceId: 'w', sessionIds: ['e', 'ok'] }], archivedSessionIds: [] }, status: new Map() });
   const err = { needsInput: 'error', needsInputSeq: 9, completedSeq: 0 };
   assert.deepEqual(mod.workspaceCounts(mk(err), { 'e:y': 9, 'e:g': 9 }, undefined).get('w'), { red: 1, yellow: 0, green: 1, spin: 0 }, 'a fully-read error chat still counts red');
-  assert.deepEqual(mod.workspaceCounts(mk({ needsInput: 'blocked', needsInputSeq: 9, completedSeq: 0 }), { 'e:y': 9 }, undefined).get('w'), { red: 0, yellow: 0, green: 1, spin: 0 }, 'a fully-read blocked chat is no longer red (reading clears it); only the finished one counts');
+  assert.deepEqual(mod.workspaceCounts(mk({ needsInput: 'blocked', needsInputSeq: 9, completedSeq: 0 }), { 'e:y': 9 }, undefined).get('w'), { red: 1, yellow: 0, green: 1, spin: 0 }, 'a blocked chat stays red even after being read (sticky until continued, owner 2026-12-30)');
   const snap = { sessions: { byId: { e: { updatedAt: 1 } }, projectionsBySession: { e: { values: { needsInput: err } } } }, workspaces: { items: [{ workspaceId: 'w', sessionIds: ['e'] }] } };
   assert.equal(mod.seedMarks(snap, {}, 1000), null, 'first-visit seeding must not mark an error chat read');
   console.log('red error dot: ok');
@@ -280,7 +304,7 @@ console.log('running chats are yellow: ok');
   // Attention (blocked/max-tokens) folds into red and stays read-gated like the old yellow dot.
   const blockedSnap = { ...snap, sessions: { ...snap.sessions, projectionsBySession: { ...snap.sessions.projectionsBySession, work: st('blocked', 9, 0) } } };
   assert.deepEqual(mod.workspaceCounts(blockedSnap, {}, undefined).get('w'), { red: 3, yellow: 0, green: 1, spin: 0 }, 'a blocked chat is red (needs you), not yellow');
-  assert.deepEqual(mod.workspaceCounts(blockedSnap, { 'work:y': 9 }, undefined).get('w'), { red: 2, yellow: 1, green: 1, spin: 1 }, 'reading it clears the attention red; the running chat turns yellow again');
+  assert.deepEqual(mod.workspaceCounts(blockedSnap, { 'work:y': 9 }, undefined).get('w'), { red: 3, yellow: 0, green: 1, spin: 0 }, 'a blocked chat stays red until continued (owner 2026-12-30); red chats do not also spin');
   // A running chat and an expecting (live-job) chat side by side: one spinner, two yellows.
   const mixedSnap = {
     ...snap,

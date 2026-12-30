@@ -11,17 +11,27 @@ const schema = z.object({
   needsInput: z.enum(['none', 'blocked', 'failed', 'error', 'max-tokens']),
   needsInputSeq: z.number().int().nonnegative(),
   completedSeq: z.number().int().nonnegative(),
+  lastText: z.string().default(''),
 }).strict();
 export const needsInputProjection = {
   key: NEEDS_INPUT_KEY,
   // 2 since 2026-11-03: 'error' is its own sticky state (red dot, cleared only by the next message in
   // that chat). The bump also makes the host discard cached v1 rows and re-fold from the log, so chats
   // that already ended on an error show the red dot without being reopened.
-  stateVersion: 2,
+  // 3 since 2026-12-30 (owner: "If something is blocked - show red circle"): a turn whose last
+  // assistant message says the chat is blocked (e.g. the Mac is offline) ends as 'blocked' too, so the
+  // red dot shows on chats that ended cleanly while waiting on the owner.
+  stateVersion: 3,
   stateSchema: schema,
-  init: () => ({ needsInput: 'none', needsInputSeq: 0, completedSeq: 0 }),
+  init: () => ({ needsInput: 'none', needsInputSeq: 0, completedSeq: 0, lastText: '' }),
   apply(state, event) {
     if (event.type === 'user/message') return { ...state, needsInput: 'none', needsInputSeq: event.seq };
+    if (event.type === 'assistant/message') {
+      const parts = event.data?.message?.content;
+      let txt = '';
+      if (Array.isArray(parts)) txt = parts.filter((p) => p && p.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
+      return { ...state, lastText: txt.slice(-4000) };
+    }
     if (event.type !== 'turn/end') return state;
     const kind = event.data?.reason?.kind;
     if (kind === 'blocked') return { ...state, needsInput: 'blocked', needsInputSeq: event.seq };
@@ -30,7 +40,13 @@ export const needsInputProjection = {
     if (kind === 'error') return { ...state, needsInput: 'error', needsInputSeq: event.seq };
     // max-tokens is not an error: it keeps the yellow "needs you" dot, which reading clears.
     if (kind === 'max-tokens') return { ...state, needsInput: 'max-tokens', needsInputSeq: event.seq };
-    if (kind === 'completed') return { ...state, completedSeq: event.seq };
+    if (kind === 'completed') {
+      // Owner 2026-12-30: a turn that completed while the agent's own last message says the chat is
+      // blocked on the owner (Mac offline, physical action needed, ...) still shows RED until the owner
+      // continues the chat or archives it - the status line is the machine-readable signal.
+      if (/blocked/i.test(state.lastText || '')) return { ...state, needsInput: 'blocked', needsInputSeq: event.seq };
+      return { ...state, completedSeq: event.seq };
+    }
     return state;
   },
   wire: { viewSchema: schema, view: (state) => state },
