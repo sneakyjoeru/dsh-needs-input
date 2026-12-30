@@ -60,6 +60,11 @@ assert.equal(isYellow(needsInputProjection.apply(needsInputProjection.init({}, 0
   assert.equal(s.needsInputSeq, 8);
   s = needsInputProjection.apply(s, { type: 'user/message', seq: 9, time: 7, data: {} });
   assert.equal(s.needsInput, 'none', 'the next message in the chat clears it');
+  // A chat merely DISCUSSING a blocked chat must not light red (owner 2026-12-30).
+  let d = needsInputProjection.init({}, 0);
+  d = needsInputProjection.apply(d, { type: 'assistant/message', seq: 3, time: 4, data: { message: { content: [{ type: 'text', text: 'The mac chat stays blocked — the MacBook Air is offline; the red dot deploy is armed.' }] } } });
+  d = needsInputProjection.apply(d, { type: 'turn/end', seq: 4, time: 5, data: { reason: { kind: 'completed' } } });
+  assert.equal(d.needsInput, 'none', 'talking about a blocked chat is not being blocked');
   // A clean completion stays green, not red.
   let c = needsInputProjection.init({}, 0);
   c = needsInputProjection.apply(c, { type: 'assistant/message', seq: 1, time: 1, data: { message: { content: [{ type: 'text', text: 'Job finished: all done.' }] } } });
@@ -225,16 +230,17 @@ console.log('running chats are yellow: ok');
 // 12. A failed chat must never look FINISHED. DSH's own reminder (uiSession.completionUnread) is what
 //     paints the green "completed" dot before a chat is opened, so it is cleared for error chats.
 {
-  const snap = { byId: { e: {}, f: {}, ok: {} }, projectionsBySession: {
+  const snap = { byId: { e: {}, f: {}, ok: {}, b: {} }, projectionsBySession: {
     e: { values: { needsInput: { needsInput: 'error', needsInputSeq: 3, completedSeq: 0 } } },
     f: { values: { needsInput: { needsInput: 'failed', needsInputSeq: 3, completedSeq: 0 } } },
+    b: { values: { needsInput: { needsInput: 'blocked', needsInputSeq: 3, completedSeq: 9 } } },
     ok: { values: { needsInput: { needsInput: 'none', needsInputSeq: 1, completedSeq: 9 } } },
   } };
-  assert.deepEqual([...mod.errorIds(snap)].sort(), ['e', 'f'], 'both the new and the legacy error state count');
-  const ui = { completionUnread: new Set(['e', 'f', 'ok', 'sched']), published: 0, publishStatus() { this.published++; } };
+  assert.deepEqual([...mod.errorIds(snap)].sort(), ['b', 'e', 'f'], 'error, legacy and blocked states all count');
+  const ui = { completionUnread: new Set(['e', 'f', 'ok', 'sched', 'b']), published: 0, publishStatus() { this.published++; } };
   const cleared = mod.clearNativeCompletions(ui, ['sched'], mod.errorIds(snap));
   assert.equal(cleared, true);
-  assert.deepEqual([...ui.completionUnread], ['ok'], 'error and scheduled chats lose the finished-looking dot; a normal completion keeps it');
+  assert.deepEqual([...ui.completionUnread], ['ok'], 'error, blocked and scheduled chats lose the finished-looking dot; a normal completion keeps it (red and green are exclusive)');
   assert.equal(ui.published, 1, 'republished once so the row repaints');
   assert.equal(mod.clearNativeCompletions(ui, ['sched'], mod.errorIds(snap)), false, 'second pass is a no-op');
   console.log('no green for failed chats: ok');

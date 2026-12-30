@@ -43,8 +43,11 @@ export const needsInputProjection = {
     if (kind === 'completed') {
       // Owner 2026-12-30: a turn that completed while the agent's own last message says the chat is
       // blocked on the owner (Mac offline, physical action needed, ...) still shows RED until the owner
-      // continues the chat or archives it - the status line is the machine-readable signal.
-      if (/blocked/i.test(state.lastText || '')) return { ...state, needsInput: 'blocked', needsInputSeq: event.seq };
+      // continues the chat or archives it. The marker must be SELF-referential ("Blocked on you: ...",
+      // "the chat is blocked", "blocked waiting on ...") so a chat merely discussing another blocked
+      // chat is not lit red (owner 2026-12-30: "Why is this chat marked red if it finished fine?").
+      const t = state.lastText || '';
+      if (/blocked\s+on\s+(you|your|the owner)|the chat is blocked|blocked waiting on/i.test(t)) return { ...state, needsInput: 'blocked', needsInputSeq: event.seq };
       return { ...state, completedSeq: event.seq };
     }
     return state;

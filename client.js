@@ -212,12 +212,13 @@ window.__ModuleLoader__.load({
     }
     function greenUnread(state, read) { return Boolean(state && state.completedSeq > 0 && state.completedSeq > read); }
 
-    /** Chats whose last turn failed: they must never look finished (see clearNativeCompletions). */
+    /** Chats whose last turn failed or is blocked on the owner: they must never look finished
+     * (see clearNativeCompletions), so DSH's native green "Completed" dot and our red stay exclusive. */
     function errorIds(sessions) {
       const ids = new Set();
       for (const id of Object.keys(sessions.byId || {})) {
         const st = sessions.projectionsBySession?.[id]?.values?.needsInput;
-        if (st && (st.needsInput === "error" || st.needsInput === "failed")) ids.add(id);
+        if (st && (st.needsInput === "error" || st.needsInput === "failed" || st.needsInput === "blocked")) ids.add(id);
       }
       return ids;
     }
